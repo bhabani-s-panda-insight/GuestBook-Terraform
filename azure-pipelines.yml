@@ -16,63 +16,58 @@ stages:
 # ==============================
 # STAGE 1: TERRAFORM PLAN
 # ==============================
-
 - stage: Plan
   displayName: 'Terraform Plan'
-
   jobs:
   - job: Plan
     displayName: 'Terraform CI'
-
     steps:
     - checkout: self
 
     - script: |
         set -e
-
         mkdir -p "$(Agent.ToolsDirectory)/terraform"
         cd "$(Agent.ToolsDirectory)/terraform"
-
-        wget -q \
-          "https://releases.hashicorp.com/terraform/$(tfVersion)/terraform_$(tfVersion)_linux_amd64.zip"
-
+        wget -q "https://releases.hashicorp.com/terraform/$(tfVersion)/terraform_$(tfVersion)_linux_amd64.zip"
         unzip -o "terraform_$(tfVersion)_linux_amd64.zip" terraform
-
         echo "##vso[task.prependpath]$(Agent.ToolsDirectory)/terraform"
-
       displayName: 'Install Terraform'
 
     - script: |
         set -e
-
         if ! command -v az >/dev/null 2>&1; then
-          echo "Installing Azure CLI..."
           curl -fsSL https://aka.ms/InstallAzureCLIDeb | sudo bash
         fi
-
         az version
-
       displayName: 'Install Azure CLI'
+
+    - task: DownloadSecureFile@1
+      name: tfvars
+      displayName: 'Download terraform.tfvars'
+      inputs:
+        secureFile: 'terraform.tfvars'
+
+    - task: DownloadSecureFile@1
+      name: sshKey
+      displayName: 'Download SSH public key'
+      inputs:
+        secureFile: 'id_rsa.pub'
 
     - task: AzureCLI@2
       displayName: 'Terraform Fmt, Init, Validate, Plan'
-
       inputs:
         azureSubscription: $(serviceConnection)
         scriptType: bash
         scriptLocation: inlineScript
         addSpnToEnvironment: true
         workingDirectory: $(workingDir)
-
         inlineScript: |
           set -e
-
           terraform version
 
           export ARM_CLIENT_ID="$servicePrincipalId"
           export ARM_TENANT_ID="$tenantId"
           export ARM_SUBSCRIPTION_ID="$(az account show --query id -o tsv)"
-
           if [ -n "${idToken:-}" ]; then
             export ARM_USE_OIDC=true
             export ARM_OIDC_TOKEN="$idToken"
@@ -80,44 +75,37 @@ stages:
             export ARM_CLIENT_SECRET="$servicePrincipalKey"
           fi
 
+          cp "$(sshKey.secureFilePath)" ./id_rsa.pub
+
           terraform fmt -check -recursive
-
           terraform init -input=false
-
           terraform validate
-
-          terraform plan -input=false -out=tfplan
+          terraform plan -input=false \
+            -var-file="$(tfvars.secureFilePath)" \
+            -var="public_key_path=id_rsa.pub" \
+            -out=tfplan
 
     - task: PublishPipelineArtifact@1
       displayName: 'Publish Terraform Plan'
-
       inputs:
         targetPath: '$(workingDir)/tfplan'
         artifact: 'tfplan'
 
-
 # ==============================
 # STAGE 2: TERRAFORM APPLY
 # ==============================
-
 - stage: Apply
   displayName: 'Terraform Apply'
-
   dependsOn: Plan
-
   condition: and(succeeded(), eq(variables['Build.SourceBranch'], 'refs/heads/main'))
-
   jobs:
   - deployment: Apply
     displayName: 'Terraform CD'
-
     environment: 'terraform-production'
-
     strategy:
       runOnce:
         deploy:
           steps:
-
           - checkout: self
 
           - download: current
@@ -125,48 +113,40 @@ stages:
 
           - script: |
               set -e
-
               mkdir -p "$(Agent.ToolsDirectory)/terraform"
               cd "$(Agent.ToolsDirectory)/terraform"
-
-              wget -q \
-                "https://releases.hashicorp.com/terraform/$(tfVersion)/terraform_$(tfVersion)_linux_amd64.zip"
-
+              wget -q "https://releases.hashicorp.com/terraform/$(tfVersion)/terraform_$(tfVersion)_linux_amd64.zip"
               unzip -o "terraform_$(tfVersion)_linux_amd64.zip" terraform
-
               echo "##vso[task.prependpath]$(Agent.ToolsDirectory)/terraform"
-
             displayName: 'Install Terraform'
 
           - script: |
               set -e
-
               if ! command -v az >/dev/null 2>&1; then
-                echo "Installing Azure CLI..."
                 curl -fsSL https://aka.ms/InstallAzureCLIDeb | sudo bash
               fi
-
               az version
-
             displayName: 'Install Azure CLI'
+
+          - task: DownloadSecureFile@1
+            name: sshKey
+            displayName: 'Download SSH public key'
+            inputs:
+              secureFile: 'id_rsa.pub'
 
           - task: AzureCLI@2
             displayName: 'Terraform Init and Apply'
-
             inputs:
               azureSubscription: $(serviceConnection)
               scriptType: bash
               scriptLocation: inlineScript
               addSpnToEnvironment: true
               workingDirectory: $(workingDir)
-
               inlineScript: |
                 set -e
-
                 export ARM_CLIENT_ID="$servicePrincipalId"
                 export ARM_TENANT_ID="$tenantId"
                 export ARM_SUBSCRIPTION_ID="$(az account show --query id -o tsv)"
-
                 if [ -n "${idToken:-}" ]; then
                   export ARM_USE_OIDC=true
                   export ARM_OIDC_TOKEN="$idToken"
@@ -174,8 +154,8 @@ stages:
                   export ARM_CLIENT_SECRET="$servicePrincipalKey"
                 fi
 
+                cp "$(sshKey.secureFilePath)" ./id_rsa.pub
                 cp "$(Pipeline.Workspace)/tfplan/tfplan" ./tfplan
 
                 terraform init -input=false
-
                 terraform apply -input=false tfplan
