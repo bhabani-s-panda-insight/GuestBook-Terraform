@@ -8,7 +8,7 @@ pool:
 
 variables:
   serviceConnection: 'terraform-sp-1-devops'
-  tfVersion: '1.9.8'          # match your local terraform version
+  tfVersion: '1.17.2'          # match your local terraform version
   workingDir: '$(System.DefaultWorkingDirectory)'
 
 stages:
